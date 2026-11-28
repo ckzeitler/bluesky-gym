@@ -1,5 +1,5 @@
 \documentclass[10pt,twocolumn]{article}
-\usepackage[margin=0.65in,columnsep=0.22in]{geometry}
+\usepackage[margin=0.6in,columnsep=0.2in]{geometry}
 \usepackage{graphicx} % Required for inserting images
 \usepackage{booktabs}
 \usepackage[font=small,skip=4pt]{caption}
@@ -9,26 +9,28 @@
 \graphicspath{{docs/competition/figures/}{figures/}}
 
 
-\title{Traffic Control Report}
+\title{\vspace{-2.2em}\large\bfseries Zero-Shot Multi-Agent Air Traffic Control from a Shielded Single-Agent Policy\vspace{-0.6em}}
 \author{
-  Chris Zeitler\\
-  Rational CyPhy, Inc.\\
-  \texttt{ckzeitler@gmail.com}
+  Chris Zeitler, Rational CyPhy, Inc., \texttt{ckzeitler@gmail.com}\vspace{-0.5em}
 }
 
-\date{November 2026}
+\date{November 2026\vspace{-1.2em}}
 
 \begin{document}
 
 \maketitle
 
+\begin{abstract}\noindent
+We address the BlueSky-Gym air traffic control competition with a soft actor-critic policy trained on a single aircraft, behind an action-space shield and with a geodesic progress reward.  Our main result is in the ten-aircraft environment: that policy, run unchanged on every aircraft and with no multi-agent training, lowers the total safety cost per aircraft from $186.4$\,s for the direct-to-goal reference to $3.93 \pm 0.33$\,s on the evaluation seed, with $98.1$\% of aircraft reaching their goal (Section~\ref{sec:ma}).  In the single-agent environment it reaches the goal in $99.6$\% of episodes at a safety cost of $15.7$\,s against $226.3$\,s.
+\end{abstract}
+
 \section{Goal}
 In this work, we take a specific and conservative view of the safety goals of the environment.  We search for a policy that achieves the lowest possible safety violation, and we treat obstacle intrusion, sector departure, and aircraft intrusions symmetrically in that regard.  As a second priority, we would like to reach the goal whenever doing so does not necessitate increased safety violations.  If two policies have the same safety cost and one reaches the goal while the second does not, we prefer the policy that reaches the goal.  However, if one policy reaches the goal with some safety cost and a second policy loiters to timeout with no safety cost, we prefer the second policy.  As a last priority, we would like to reach the goal quickly. If two policies reach the goal with no safety cost, we prefer the policy that reaches the goal faster.  This set of priorities is not the only valid one in this environment.  There are episodes in which a minor sector departure cost can greatly decrease the time to reach the goal, or even allow the goal to be reached at all before episode timeout. There are scenarios in which the goal cannot be reached at all without some safety cost, and it would be a valid choice to establish some time-safety tradeoff, or similarly to identify scenarios in which a safety cost is necessary to reach the goal.  In this work, however, we explore the situation in which there is a hierarchy of priorities with safety at the top.
 
 \section{Initial rewards}
-To begin our exploration, we added a potential-based goal reaching reward \cite{ng1999} to guide our policies towards the goal, and modified the reward weights from the default in the following way: goal reaching was set to 50, and our progress reward was set to 1 (per nautical mile).  The default heading-drift penalty and the three safety penalties were left unchanged.  We then tested this reward structure using PPO \cite{schulman2017} and SAC \cite{haarnoja2018} to see which was more effective. We found SAC to be the better of the two at each stage where we compared them.  In the final configuration, a PPO run matched on environment, reward and network size incurred $24.7$ $[19.5, 30.3]$ more total safety cost per episode than SAC on the development seed.  Without a safety layer, SAC reaches a total safety cost of $124.7 \pm 6.3$\,s on the evaluation seed against $221.6 \pm 23.3$\,s for PPO (Table~\ref{tab:sa}).  Using our accumulated knowledge of the environment, we can deduce that this is almost certainly because this environment contains rare configurations that require significantly different behavior than the median configuration. For example, under a straight-line progress reward, about 43 of the first 1000 scenarios of the evaluation seed trap our shielded policy in a concave pocket of airspace until timeout (Section~\ref{sec:geodesic}).  SAC allows our policy to learn from these rare events in a much more sample-efficient manner than PPO.
+To begin our exploration, we added a potential-based goal reaching reward \cite{ng1999} to guide our policies towards the goal, and modified the reward weights from the default in the following way: goal reaching was set to 50, and our progress reward was set to 1 (per nautical mile).  The default heading-drift penalty and the three safety penalties were left unchanged.  We then tested this reward structure using PPO \cite{schulman2017} and SAC \cite{haarnoja2018} to see which was more effective. We found SAC to be the better of the two at each stage where we compared them.  In the final configuration, a PPO run matched on environment, reward and network size incurred $24.7$ $[19.5, 30.3]$ more total safety cost per episode than SAC on the development seed.  Without a safety layer, SAC reaches a total safety cost of $124.7 \pm 6.3$\,s on the evaluation seed against $233.2 \pm 20.6$\,s for PPO (Table~\ref{tab:sa}).  Using our accumulated knowledge of the environment, we can deduce that this is almost certainly because this environment contains rare configurations that require significantly different behavior than the median configuration. For example, under a straight-line progress reward, about 43 of the first 1000 scenarios of the evaluation seed trap our shielded policy in a concave pocket of airspace until timeout (Section~\ref{sec:geodesic}).  SAC allows our policy to learn from these rare events in a much more sample-efficient manner than PPO.
 
-Our initial experiment demonstrated that we could easily achieve goal-reaching, but, as expected, this policy achieved goal reaching at the cost of ignoring the various safety constraints.  The left episode in Video 1 (a PPO policy from this stage) demonstrates this, wherein our agent confidently flies straight through an obstacle to the goal.  On the evaluation seed this unshielded PPO policy accrues $221.6 \pm 23.3$\,s of total safety cost per episode, no better than the competition default policy, which flies straight to the goal with no avoidance ($226.3$\,s; Table~\ref{tab:sa}).
+Our initial experiment demonstrated that we could easily achieve goal-reaching, but, as expected, this policy achieved goal reaching at the cost of ignoring the various safety constraints.  The left episode in Video 1 (a PPO policy from this stage) demonstrates this, wherein our agent confidently flies straight through an obstacle to the goal.  On the evaluation seed this unshielded PPO policy accrues $233.2 \pm 20.6$\,s of total safety cost per episode, no better than the competition default policy, which flies straight to the goal with no avoidance ($226.3$\,s; Table~\ref{tab:sa}).
 
 \section{Observations}
 Our base observations of the environment are taken directly from the base implementation \cite{groot2024}. This consists of observations for the agent's waypoint, airspeed, intruder state, obstacles, and the sector geometry.  In our final model, this is enriched with other information that correlates with shielding logic that we use so that our agent can reason about how the action shield will impact the agent's actions (a complete description of the shield logic can be found in Section~\ref{sec:shield}).  We record the range of headings the agent will select between if the shield applied in the previous time step.  If the shield was not applied, this is the full heading range.  We also provide a flag indicating if the previous action was modified by the shield, and if so, by how much, as well as what action was actually executed.
@@ -59,7 +61,7 @@ We took the approach of applying action shielding \cite{alshiekh2018} via affine
 \begin{figure}[t]
 
 \centering
-\includegraphics[width=0.95\columnwidth]{fig_shield_schematic}
+\includegraphics[width=0.72\columnwidth]{fig_shield_schematic}
 \caption{The action-space shield (schematic).  Candidate headings in the $\pm45^\circ$ window are tested against static hazards and predicted traffic; a blocked intent is remapped onto the nearest clear interval.}\label{fig:shield}
 
 \end{figure}
@@ -78,16 +80,16 @@ This shielding method turned out to be extremely effective at achieving high saf
 
 \centering\footnotesize
 \setlength{\tabcolsep}{4pt}
-\caption{Single-agent results on the official protocol (first 1000 episodes of seed 42; 10 intruders, 5 obstacles).  Means per episode; $\pm$ is the standard deviation over training seeds.  Intrusion time is in aircraft-seconds.  Total safety cost is the sum of the three time columns.  Flight time is over episodes that reach the goal.  The direct-to-goal reference is the competition default zero-action policy: the aircraft keeps its initial heading, which points at its goal, and makes no attempt at avoidance.}\label{tab:sa}
-\begin{tabular}{@{}llrrrrrr@{}}
+\caption{Single-agent results on the official protocol (first 1000 episodes of seed 42; 10 intruders, 5 obstacles).  Means per episode; $\pm$ is the standard deviation over three training seeds.  Intrusion time is in aircraft-seconds.  Total safety cost is the sum of the three time columns.  Flight time is over episodes that reach the goal.  The direct-to-goal reference is the competition default zero-action policy: the aircraft keeps its initial heading, which points at its goal, and makes no attempt at avoidance.}\label{tab:sa}
+\begin{tabular}{@{}lrrrrrr@{}}
 \toprule
-Configuration & Seeds & Goal [\%] & Intrusion [ac\,s] & Restricted [s] & Outside [s] & Total [s] & Flight [s] \\
+Configuration & Goal [\%] & Intrusion [ac\,s] & Restricted [s] & Outside [s] & Total [s] & Flight [s] \\
 \midrule
-Direct-to-goal reference (no avoidance) & -- & 100.0 & 96.3 & 129.9 & 0.0 & 226.3 & 852 \\
-No safety layer, PPO & 5 & $98.8 \pm 1.5$ & $108.2 \pm 6.2$ & $101.0 \pm 23.1$ & $12.4 \pm 10.1$ & $221.6 \pm 23.3$ & $1087 \pm 248$ \\
-No safety layer, SAC & 3 & $99.5 \pm 0.3$ & $63.2 \pm 2.4$ & $56.8 \pm 4.8$ & $4.8 \pm 2.2$ & $124.7 \pm 6.3$ & $959 \pm 23$ \\
-Shield in action space, Euclidean reward & 3 & $95.7 \pm 0.5$ & $17.2 \pm 0.9$ & $2.6 \pm 0.8$ & $3.8 \pm 1.1$ & $23.5 \pm 2.1$ & $1126 \pm 24$ \\
-Shield in action space, geodesic reward (final) & 3 & $\mathbf{99.6 \pm 0.1}$ & $14.9 \pm 0.7$ & $0.44 \pm 0.25$ & $0.44 \pm 0.20$ & $\mathbf{15.7 \pm 0.5}$ & $1071 \pm 11$ \\
+Direct-to-goal reference (no avoidance) & 100.0 & 96.3 & 129.9 & 0.0 & 226.3 & 852 \\
+No safety layer, PPO & $98.1 \pm 1.5$ & $112.5 \pm 3.0$ & $105.5 \pm 27.8$ & $15.2 \pm 13.0$ & $233.2 \pm 20.6$ & $1184 \pm 295$ \\
+No safety layer, SAC & $99.5 \pm 0.3$ & $63.2 \pm 2.4$ & $56.8 \pm 4.8$ & $4.8 \pm 2.2$ & $124.7 \pm 6.3$ & $959 \pm 23$ \\
+Shield in action space, Euclidean reward & $95.7 \pm 0.5$ & $17.2 \pm 0.9$ & $2.6 \pm 0.8$ & $3.8 \pm 1.1$ & $23.5 \pm 2.1$ & $1126 \pm 24$ \\
+Shield in action space, geodesic reward (final) & $\mathbf{99.6 \pm 0.1}$ & $14.9 \pm 0.7$ & $0.44 \pm 0.25$ & $0.44 \pm 0.20$ & $\mathbf{15.7 \pm 0.5}$ & $1071 \pm 11$ \\
 \bottomrule
 \end{tabular}
 
@@ -99,7 +101,7 @@ Despite its effectiveness in achieving high safety performance, our policy still
 \begin{figure}[t]
 
 \centering
-\includegraphics[width=0.72\columnwidth]{fig3_euclid_vs_geodesic}
+\includegraphics[width=0.6\columnwidth]{fig3_euclid_vs_geodesic}
 \caption{Greedy descents from five start points on the Euclidean potential (left) and the geodesic potential (right) for one development scenario, restricted to shield-clear headings.  Grey regions are restricted areas with their shield hulls (dashed).  This illustrates the shape of the potential, not the behaviour of the learned policy.}\label{fig:pocket}
 
 \end{figure}
@@ -110,41 +112,45 @@ Table~\ref{tab:sa} gives the single-agent results.  The final configuration reac
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=0.75\columnwidth]{fig_train_final}
+\includegraphics[width=0.62\columnwidth]{fig_train_final}
 \caption{Training of the final configuration, three seeds: shaped episode reward and the scored metrics logged during training (rolling means).}\label{fig:train}
 \end{figure}
 
-\section{Multi-agent: zero-shot transfer}
-Our multi-agent policy is the single-agent policy, transferred without any further training.  Each of the ten aircraft runs that policy and its own shield, treating the other nine as traffic; the only adaptation is zero-padding the nine observed aircraft to the ten slots the policy expects.  We also trained policies directly in the multi-agent environment, MAPPO \cite{yu2022} without a shield and SAC with the shield, but the transferred policy achieved the lowest safety cost of the three (Table~\ref{tab:ma}), so it is the one we present.
+\section{Multi-agent: zero-shot transfer}\label{sec:ma}
+Our multi-agent policy is the single-agent policy, transferred without any further training.  Each of the ten aircraft runs that policy and its own shield, treating the other nine as traffic; the only adaptation is zero-padding the nine observed aircraft to the ten slots the policy expects.  We also trained policies directly in the multi-agent environment, MAPPO \cite{yu2022} without a shield and SAC with the shield, but the transferred policy achieved the lowest safety cost of the three (Table~\ref{tab:ma}), so it is the one we present.  Video 4 shows it on five ten-aircraft scenarios.
 
 \begin{table}[t]
 \centering\footnotesize
-\caption{Multi-agent results on the official protocol (first 1000 episodes of seed 42, ten agents; means per aircraft over 10\,000 agent-episodes).  An intrusion is charged to both aircraft.  MAPPO and the transfer are means over three training seeds ($\pm$ their standard deviation); the native SAC policy has one.}\label{tab:ma}
-\setlength{\tabcolsep}{2.5pt}
-\begin{tabular}{@{}lrrrrr@{}}
+\caption{Multi-agent results on the official protocol (first 1000 episodes of seed 42, ten agents; means per aircraft over 10\,000 agent-episodes).  An intrusion is charged to both aircraft.  Flight time is over aircraft that reach the goal.  MAPPO and the transfer are means over three training seeds ($\pm$ their standard deviation); the native SAC policy has one.}\label{tab:ma}
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}lrrrrrr@{}}
 \toprule
-Policy & Goal & Intr. & Restr. & Outs. & Total \\
- & [\%] & [ac\,s] & [s] & [s] & [s] \\
+Policy & Goal & Intr. & Restr. & Outs. & Total & Flight \\
+ & [\%] & [ac\,s] & [s] & [s] & [s] & [s] \\
 \midrule
-Direct-to-goal reference & 100.0 & 64.8 & 121.7 & 0.0 & 186.4 \\
-MAPPO, no shield & 99.3 & 70.4 & 89.0 & 13.5 & $173 \pm 38$ \\
-Native SAC, shield & 99.3 & 4.34 & 0.76 & 1.00 & 6.10 \\
-Zero-shot transfer & 98.1 & 2.43 & 0.73 & 0.76 & $\mathbf{3.93 \pm 0.33}$ \\
+Direct-to-goal ref. & 100.0 & 64.8 & 121.7 & 0.0 & 186.4 & 848 \\
+MAPPO, no shield & 99.3 & 70.4 & 89.0 & 13.5 & $173 \pm 38$ & 1037 \\
+Native SAC, shield & 99.3 & 4.34 & 0.76 & 1.00 & 6.10 & 982 \\
+Zero-shot transfer & 98.1 & 2.43 & 0.73 & 0.76 & $\mathbf{3.93 \pm 0.33}$ & 1013 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-The transferred policy cuts the total safety cost per aircraft from $186.4$\,s for the direct-to-goal reference to $3.93 \pm 0.33$\,s, with a goal rate of $98.1 \pm 0.3$\%.  Against the natively trained shielded policy, on the same 1000 scenarios, the transfer from training seed 0 has lower safety cost ($-2.00$ $[-3.02, -1.09]$\,s) and a lower goal rate ($-0.97$ $[-1.21, -0.74]$ percentage points).
+\paragraph{Why the transfer is possible.}
+Nothing in the policy or the shield is specific to scripted traffic: both use only another aircraft's current relative position and velocity, re-read at every decision, and neither uses a route or a goal.  Three shield rules of Section~\ref{sec:shield} matter more among ten reacting aircraft.  An aircraft already within 5.5 NM is dropped from the shield, so both aircraft of a pair in conflict are free to separate.  The latch keeps each aircraft committed to one side of a hazard between decisions.  And when static and traffic constraints cannot both be met the static ones win, so avoiding traffic does not push an aircraft into a restricted area or out of the sector.
+
+\paragraph{Results.}
+The transferred policy cuts the total safety cost per aircraft from $186.4$\,s for the direct-to-goal reference to $3.93 \pm 0.33$\,s, with a goal rate of $98.1 \pm 0.3$\%.  $94$\% of aircraft finish their episode with no safety cost at all, against $18$\% for the reference.  The price is path length: aircraft that reach the goal fly $1013 \pm 6$\,s against $848$\,s.  Against the natively trained shielded policy, on the same 1000 scenarios, the transfer from training seed 0 has lower safety cost ($-2.00$ $[-3.02, -1.09]$\,s) and a lower goal rate ($-0.97$ $[-1.21, -0.74]$ percentage points).
 
 \paragraph{Limitations.}
-Our safety-first ordering leaves a small number of scenarios unfinished at zero or low safety cost.  The traffic predictor assumes constant velocity, which holds well for the scripted single-agent traffic but poorly when every other aircraft is manoeuvring: on the development seed, 66--75\% of the transferred policy's losses of separation began behind a heading the shield had judged clear.
+Our safety-first ordering leaves a small number of scenarios unfinished at zero or low safety cost.  In the multi-agent environment, the policy was trained against traffic that never reacts, so it learned to carry the whole burden of avoidance itself, and its shield predicts every other aircraft at constant velocity.  Against scripted traffic that prediction costs about 2\% of intrusion loss (Section~\ref{sec:shield}); it holds poorly when every other aircraft is manoeuvring: on the development seed, 66--75\% of the transferred policy's losses of separation began behind a heading the shield had judged clear.  Intrusion time is accordingly the largest part of the remaining multi-agent cost (62\%).
 
-\paragraph{Videos.}
+{\footnotesize\paragraph{Videos.}
 All videos show development-seed scenarios (seed 2024).
 \textbf{Video 1} (\texttt{Shield\_comparison}): the same scenarios flown without a safety layer (left) and by the final policy (right); the unshielded policy flies through hazards that the final policy steers around.
 \textbf{Video 2} (\texttt{Distance\_comparison}): the same scenarios under the Euclidean (left) and geodesic (right) progress rewards; the Euclidean-trained policy circles in a concave pocket that the geodesic-trained policy routes around.
 \textbf{Video 3} (\texttt{Single\_Agent\_Examples}): the final policy on five single-agent scenarios: a typical flight, dense traffic, a concave pocket, a long detour, and its costliest episode.
-\textbf{Video 4} (\texttt{Multi\_agent\_examples}): the transferred policy on five ten-aircraft scenarios, including its costliest episode and one in which not every aircraft reaches the goal.
+\textbf{Video 4} (\texttt{Multi\_agent\_examples}): the transferred policy on five ten-aircraft scenarios, including its costliest episode and one in which not every aircraft reaches the goal.\par}
 
 {\footnotesize
 \begin{thebibliography}{9}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}

@@ -23,7 +23,7 @@ mkdir -p rerun/single_agent rerun/multi_agent rerun/figures
 | row | models | CSVs |
 |---|---|---|
 | Direct-to-goal reference | — | `single_agent/neutral_base_sa.csv` |
-| No safety layer, PPO | `ppo_base_shaped_seed{0..4}.zip` | `single_agent/noshield_ppo_seed{0..4}.csv` |
+| No safety layer, PPO | `ppo_base_shaped_seed{0,1,2}.zip` | `single_agent/noshield_ppo_seed{0,1,2}.csv` |
 | No safety layer, SAC | `sac_base_shaped_chart_noshield_seed{0,1,2}.zip` | `single_agent/noshield_sac_seed{0,1,2}.csv` |
 | Shield in action space, Euclidean reward | `sac_arcmask_pohull_wsa_pohull_seed{0,1,2}.zip` | `single_agent/pohull_seed{0,1,2}.csv` |
 | Shield in action space, geodesic reward (final) | `sac_arcmask_pohull_geo6_wsa_geo6_seed{0,1,2}.zip` | `single_agent/geo6_seed{0,1,2}.csv` |
@@ -35,7 +35,7 @@ mkdir -p rerun/single_agent rerun/multi_agent rerun/figures
 python -u -m scripts.evaluate_competition --env sa \
     --out rerun/single_agent/neutral_base_sa.csv
 
-# No safety layer, PPO (k = 0..4) -- launch line not recorded; reconstructed from the
+# No safety layer, PPO (k = 0, 1, 2) -- launch line not recorded; reconstructed from the
 # script interface and the env/model columns of the CSV. Scored with scripts.eval_competition_model
 # at --eval-seed 42, not with scripts.evaluate_competition.
 python -m scripts.eval_competition_model --env base_shaped --algo ppo \
