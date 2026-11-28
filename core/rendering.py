@@ -25,6 +25,7 @@ OLIVE_GREEN = (154, 205, 50)
 SLATE_GRAY = (119, 136, 153)
 BRIGHT_GREEN = (3, 252, 11)
 RED_ORANGE = (235, 52, 52)
+HULL_AMBER = (255, 191, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +279,28 @@ def draw_polygon(canvas, points, *, color=BLACK, filled=True, width=0):
         pygame.draw.polygon(canvas, color, points)
     else:
         pygame.draw.polygon(canvas, color, points, width=max(width, 1))
+
+
+def draw_dashed_polygon(canvas, points, *, color=BLACK, width=2, dash_len=6, gap_len=5):
+    """Draw a polygon outline as a dash-gap-dash line. pygame has no built-in
+    dashed stroke, so each edge is walked and broken into on/off segments."""
+    n = len(points)
+    period = dash_len + gap_len
+    for i in range(n):
+        x1, y1 = points[i]
+        x2, y2 = points[(i + 1) % n]
+        seg_len = float(np.hypot(x2 - x1, y2 - y1))
+        if seg_len < 1e-6:
+            continue
+        n_dashes = int(seg_len // period) + 1
+        for d in range(n_dashes):
+            start_frac = (d * period) / seg_len
+            if start_frac >= 1.0:
+                break
+            end_frac = min(1.0, (d * period + dash_len) / seg_len)
+            sx, sy = x1 + (x2 - x1) * start_frac, y1 + (y2 - y1) * start_frac
+            ex, ey = x1 + (x2 - x1) * end_frac, y1 + (y2 - y1) * end_frac
+            pygame.draw.line(canvas, color, (int(sx), int(sy)), (int(ex), int(ey)), width=width)
 
 
 def draw_radial_line(canvas, x, y, heading_deg, length_km, projection, *,

@@ -29,6 +29,7 @@ import bluesky as bs
 from bluesky_gym.envs.common.screen_dummy import ScreenDummy
 
 import bluesky_gym.envs.common.functions as fn
+from core.actions import fmt_hdg
 
 POLY_AREA_RANGE = (2400, 3750) # In NM^2
 CENTER = np.array([51.990426702297746, 4.376124857109851]) # TU Delft AE Faculty coordinates
@@ -288,7 +289,7 @@ class SectorCR(ParallelEnv):
             speed_new = (bs.traf.cas[bs.traf.id2idx(agent)] + dv) * MpS2Kt
 
             # print(speed_new)
-            bs.stack.stack(f"HDG {agent} {heading_new}")
+            bs.stack.stack(f"HDG {agent} {fmt_hdg(heading_new)}")
             bs.stack.stack(f"SPD {agent} {speed_new}")
 
     # lru_cache allows observation and action spaces to be memoized, reducing clock cycles required to get each agent's space.

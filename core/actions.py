@@ -6,15 +6,70 @@ Discrete actions are considered symmetric, the resolution defined through n_disc
 will be mirrored around 0 and equally distributed over the interval [0,|1|]
 """
 
+import warnings
+
 import numpy as np
 import bluesky as bs
 from gymnasium import spaces
+
+from core.tools import kwikqdrdist
 
 MpS2Kt = 1.94384
 
 
 def _bound_angle(angle_deg):
     return ((angle_deg + 180) % 360) - 180
+
+
+def _finite_or_warn(value, ac_id, what):
+    """Guard against handing BlueSky's stack a non-finite command value.
+
+    A NaN/inf here (observed once in ~5M SA-SAC training env-steps, traced to
+    an occasional non-finite SAC actor output late in training when the
+    critic/actor losses are still large and unconverged -- see ALGO_SAC.md
+    §6 traps) reaches ``bs.stack.stack`` as the literal string "nan"/"inf",
+    which BlueSky's command parser rejects with an ``ArgumentError`` it logs
+    and swallows -- harmless to the run (the command is just dropped and the
+    aircraft holds its previous command), but silent and untraced before this
+    guard. Catch it at the boundary instead: warn once with the offending
+    value so a real recurrence is visible, and let the caller skip the command.
+    """
+    if np.isfinite(value):
+        return True
+    warnings.warn(f"non-finite {what} command for {ac_id!r}: {value!r} -- "
+                   "skipping (holding previous command).", RuntimeWarning, stacklevel=3)
+    return False
+
+
+def fmt_hdg(value):
+    """Format a heading for a BlueSky stack command string.
+
+    BlueSky validates the numeric branch of ``txt2hdg`` with
+
+        txt.upper().replace("T","").replace("M","").replace(".","").replace("-","").isdigit()
+
+    which **rejects scientific notation** -- the ``e`` fails ``isdigit()``. Python renders any
+    ``|x| < 1e-4`` that way, so a plain ``f"HDG {ac_id} {hdg}"`` produced an unparseable command
+    for near-north headings: ``txt2hdg`` fell through to its airport/navaid/aircraft-lookup
+    branch and raised ``ArgumentError``, which BlueSky caught, logged, and swallowed. The command
+    was dropped and the aircraft silently held its previous heading.
+
+    Observed twice: once in ~5M steps of the ALGO_SAC runs (misattributed there to a non-finite
+    actor output -- see the correction note in ``ALGO_SAC.md`` §6) and again at ~481k steps of
+    ``shieldhull_persist1_relabel_seed0``, that second time with zero ``_finite_or_warn``
+    warnings in the log, which is what proved the value was finite and the original diagnosis
+    wrong. For ``hdg ~ U[-180, 180)`` the rate is ``P(|hdg| < 1e-4) = 5.6e-7`` per step -- ~2.8
+    expected events per 5M steps, matching both observations.
+
+    Fixed-point output is unconditionally parseable. Six decimals is ~1e-6 deg, far below any
+    physically meaningful heading resolution (turn rate here is ~1.75 deg/s), so this is a
+    formatting change only. ``_finite_or_warn`` remains the guard for NaN/inf, which this does
+    not and cannot replace: ``f"{float('nan'):.6f}"`` is still ``"nan"``.
+
+    ``SpeedAction`` stacks through the same style of parser but is deliberately left alone:
+    speeds here are ~290 kt and never approach the scientific-notation threshold.
+    """
+    return f"{value:.6f}"
 
 
 def _discrete_to_float(action, n_discrete):
@@ -73,7 +128,66 @@ class HeadingAction:
             action = _discrete_to_float(action, self.n_discrete)
         ac_idx = bs.traf.id2idx(ac_id)
         new_hdg = _bound_angle(bs.traf.hdg[ac_idx] + float(action) * self.d_heading)
-        bs.stack.stack(f"HDG {ac_id} {new_hdg}")
+        if not _finite_or_warn(new_hdg, ac_id, "HeadingAction heading"):
+            return
+        bs.stack.stack(f"HDG {ac_id} {fmt_hdg(new_hdg)}")
+
+
+class GoalRelativeHeadingAction:
+    """
+    Goal-relative (absolute) heading action — W1 in ``IMPROVEMENT_PLAN.md``.
+
+    Unlike ``HeadingAction`` (a delta on the *current* heading, which makes
+    exploration noise integrate into a random walk across steps), this class
+    commands a heading relative to the current bearing *to the goal*:
+    ``HDG = qdr(ac, goal) + action * d_heading``. The zero action always means
+    "fly straight at the goal" rather than "keep doing whatever you were doing",
+    so ``d_heading`` here is the maximum *deviation from direct track*, not a
+    per-step turn rate — the bank-rate argument for keeping it at 45 degrees
+    (see ``CLAUDE.md``) does not apply to this parameterisation.
+
+    ``execute()`` needs the goal position, which is env/episode state, not
+    action-class state. ``set_target`` is called once per ``reset()`` by the
+    owning env so this class stays free of env references otherwise.
+
+    Parameters
+    ----------
+    d_heading : float
+        Maximum deviation from the direct-to-goal bearing, in degrees (maps
+        action +-1 to +-d_heading deg either side of the goal bearing).
+    n_discrete : int or None
+        None -> continuous Box space. Integer N -> Discrete(2*N+1) space where
+        index N is always the zero/direct-to-goal action.
+    """
+
+    def __init__(self, d_heading, n_discrete=None):
+        self.d_heading = d_heading
+        self.n_discrete = n_discrete
+        self._goal_lat = None
+        self._goal_lon = None
+
+    def set_target(self, lat, lon):
+        self._goal_lat = lat
+        self._goal_lon = lon
+
+    def space(self):
+        if self.n_discrete is None:
+            return spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float64)
+        return spaces.Discrete(2 * self.n_discrete + 1)
+
+    def execute(self, ac_id, action):
+        if self._goal_lat is None:
+            raise RuntimeError("GoalRelativeHeadingAction.set_target() must be called "
+                                "(e.g. from the env's reset()) before execute()")
+        if self.n_discrete is not None:
+            action = _discrete_to_float(action, self.n_discrete)
+        ac_idx = bs.traf.id2idx(ac_id)
+        qdr, _ = kwikqdrdist(bs.traf.lat[ac_idx], bs.traf.lon[ac_idx],
+                              self._goal_lat, self._goal_lon)
+        new_hdg = _bound_angle(qdr + float(action) * self.d_heading)
+        if not _finite_or_warn(new_hdg, ac_id, "GoalRelativeHeadingAction heading"):
+            return
+        bs.stack.stack(f"HDG {ac_id} {fmt_hdg(new_hdg)}")
 
 
 class SpeedAction:
@@ -107,6 +221,8 @@ class SpeedAction:
             action = _discrete_to_float(action, self.n_discrete)
         ac_idx = bs.traf.id2idx(ac_id)
         new_spd = (bs.traf.cas[ac_idx] + float(action) * self.d_speed / MpS2Kt) * MpS2Kt
+        if not _finite_or_warn(new_spd, ac_id, "SpeedAction speed"):
+            return
         bs.stack.stack(f"SPD {ac_id} {new_spd}")
 
 

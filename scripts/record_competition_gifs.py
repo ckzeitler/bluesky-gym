@@ -43,25 +43,51 @@ DEFAULT_SA_GIF = os.path.join(REPO_ROOT, "docs", "media", "competition", "single
 DEFAULT_MA_GIF = os.path.join(REPO_ROOT, "docs", "media", "competition", "multi_agent.gif")
 
 
-def policy_from_model(model_path):
+def policy_from_model(model_path, algo="ppo"):
     """Return an ``act(obs) -> action`` callable, or None for a neutral policy.
 
-    Competitors: load your trained policy here to record its behaviour, e.g.
-    ``model = PPO.load(model_path); return lambda obs: model.predict(obs, deterministic=True)[0]``.
+    Uses ``scripts.policy_loader`` (the same dispatch ``eval_competition_model.py``
+    uses), so any trained algo (ppo/sac/ars/cpo) works via ``--algo``.
     The default (``model_path is None``) flies straight to the goal.
     """
     if model_path is None:
         return None
-    raise NotImplementedError("plug your trained policy into policy_from_model()")
+    from scripts.policy_loader import load_policy
+    model = load_policy(model_path, algo)
+    return lambda obs: model.predict(obs, deterministic=True)[0]
 
 
-def rollout_single_agent(seed, act=None, max_steps=400):
-    """Collect rgb_array frames for one CompetitionEnv-v0 episode."""
-    import gymnasium as gym
-    import bluesky_gym
-    bluesky_gym.register_envs()
+def rollout_single_agent(seed, act=None, max_steps=400, shield=False,
+                         d_heading=None, action_frequency=None,
+                         shield_escape_persist_steps=None):
+    """Collect rgb_array frames for one single-agent episode.
 
-    env = gym.make("CompetitionEnv-v0", render_mode="rgb_array")
+    ``shield=True`` rolls out ``CompetitionEnvShield`` directly instead of the
+    registered ``CompetitionEnv-v0`` -- required to see a policy's *actual*
+    trajectory when it was trained against the safety-shielded env, since the
+    shield changes the executed heading (obs/action interface to the policy
+    is unchanged, only what happens after ``_get_action`` differs).
+
+    ``d_heading``/``action_frequency`` must match what ``--model`` was
+    trained with (see Task 3 sweep cells) -- otherwise the rollout silently
+    uses the env's defaults (45, 10) and the recorded trajectory doesn't
+    reflect the policy's actual behaviour.
+    """
+    if shield:
+        from bluesky_gym.envs.competition_env_shield import CompetitionEnvShield
+        kwargs = {"render_mode": "rgb_array"}
+        if d_heading is not None:
+            kwargs["d_heading"] = d_heading
+        if action_frequency is not None:
+            kwargs["action_frequency"] = action_frequency
+        if shield_escape_persist_steps is not None:
+            kwargs["shield_escape_persist_steps"] = shield_escape_persist_steps
+        env = CompetitionEnvShield(**kwargs)
+    else:
+        import gymnasium as gym
+        import bluesky_gym
+        bluesky_gym.register_envs()
+        env = gym.make("CompetitionEnv-v0", render_mode="rgb_array")
     frames = []
     obs, _ = env.reset(seed=seed)
     frames.append(env.render())
@@ -111,13 +137,15 @@ def save_gif(frames, out_path, size=256, max_frames=120, duration=80):
     print(f"wrote {out_path}  ({len(images)} frames)")
 
 
-def record(env_kind, seeds, out_path, n_agents=10, model_path=None, **gif_kwargs):
+def record(env_kind, seeds, out_path, n_agents=10, model_path=None, algo="ppo",
+          shield=False, d_heading=None, action_frequency=None, **gif_kwargs):
     """Record one or more scenarios (concatenated) into a single GIF."""
-    act = policy_from_model(model_path)
+    act = policy_from_model(model_path, algo=algo)
     frames = []
     for seed in seeds:
         if env_kind == "sa":
-            frames += rollout_single_agent(seed, act=act)
+            frames += rollout_single_agent(seed, act=act, shield=shield,
+                                           d_heading=d_heading, action_frequency=action_frequency)
         else:
             frames += rollout_multi_agent(seed, n_agents=n_agents, act=act)
     save_gif(frames, out_path, **gif_kwargs)
@@ -135,18 +163,31 @@ def main():
     parser.add_argument("--out", default=None, help="output GIF path (single --env only)")
     parser.add_argument("--model", default=None,
                         help="path to a trained model (see policy_from_model)")
+    parser.add_argument("--algo", default="ppo", choices=["ppo", "sac", "ars", "cpo"],
+                        help="which policy_loader entry to use for --model")
+    parser.add_argument("--shield", action="store_true",
+                        help="sa only -- roll out CompetitionEnvShield instead of "
+                             "CompetitionEnv-v0 (use when --model was trained against "
+                             "shield_shaped, so the shield's effect on the trajectory shows)")
+    parser.add_argument("--d-heading", type=float, default=None,
+                        help="sa+shield only -- must match what --model was trained with")
+    parser.add_argument("--action-frequency", type=int, default=None,
+                        help="sa+shield only -- must match what --model was trained with")
     args = parser.parse_args()
 
     if args.env == "both":
         if args.out is not None:
             parser.error("--out requires a single --env (sa or ma)")
-        record("sa", args.seeds or [3], DEFAULT_SA_GIF, model_path=args.model)
+        record("sa", args.seeds or [3], DEFAULT_SA_GIF, model_path=args.model,
+               algo=args.algo, shield=args.shield,
+               d_heading=args.d_heading, action_frequency=args.action_frequency)
         record("ma", args.seeds or [1], DEFAULT_MA_GIF,
-               n_agents=args.n_agents, model_path=args.model)
+               n_agents=args.n_agents, model_path=args.model, algo=args.algo)
     else:
         default_out = DEFAULT_SA_GIF if args.env == "sa" else DEFAULT_MA_GIF
         record(args.env, args.seeds or [1], args.out or default_out,
-               n_agents=args.n_agents, model_path=args.model)
+               n_agents=args.n_agents, model_path=args.model, algo=args.algo,
+               shield=args.shield, d_heading=args.d_heading, action_frequency=args.action_frequency)
 
 
 if __name__ == "__main__":

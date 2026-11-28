@@ -1,0 +1,3 @@
+env,device,n_steps,batch_size,n_epochs,update_s_median,learn_2048_s,update_pct_of_learn,error
+base,cpu,2048,256,10,0.09721429226920009,10.765111749991775,0.9030495412114451,
+base,mps,2048,256,10,nan,nan,nan,Cannot convert a MPS Tensor to float64 dtype as the MPS framework doesn't support float64. Please use float32 instead.
