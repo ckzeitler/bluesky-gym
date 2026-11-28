@@ -1,0 +1,162 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.65in,columnsep=0.22in]{geometry}
+\usepackage{graphicx} % Required for inserting images
+\usepackage{booktabs}
+\usepackage[font=small,skip=4pt]{caption}
+\usepackage[compact]{titlesec}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\graphicspath{{docs/competition/figures/}{figures/}}
+
+
+\title{Traffic Control Report}
+\author{
+  Chris Zeitler\\
+  Rational CyPhy, Inc.\\
+  \texttt{ckzeitler@gmail.com}
+}
+
+\date{November 2026}
+
+\begin{document}
+
+\maketitle
+
+\section{Goal}
+In this work, we take a specific and conservative view of the safety goals of the environment.  We search for a policy that achieves the lowest possible safety violation, and we treat obstacle intrusion, sector departure, and aircraft intrusions symmetrically in that regard.  As a second priority, we would like to reach the goal whenever doing so does not necessitate increased safety violations.  If two policies have the same safety cost and one reaches the goal while the second does not, we prefer the policy that reaches the goal.  However, if one policy reaches the goal with some safety cost and a second policy loiters to timeout with no safety cost, we prefer the second policy.  As a last priority, we would like to reach the goal quickly. If two policies reach the goal with no safety cost, we prefer the policy that reaches the goal faster.  This set of priorities is not the only valid one in this environment.  There are episodes in which a minor sector departure cost can greatly decrease the time to reach the goal, or even allow the goal to be reached at all before episode timeout. There are scenarios in which the goal cannot be reached at all without some safety cost, and it would be a valid choice to establish some time-safety tradeoff, or similarly to identify scenarios in which a safety cost is necessary to reach the goal.  In this work, however, we explore the situation in which there is a hierarchy of priorities with safety at the top.
+
+\section{Initial rewards}
+To begin our exploration, we added a potential-based goal reaching reward \cite{ng1999} to guide our policies towards the goal, and modified the reward weights from the default in the following way: goal reaching was set to 50, and our progress reward was set to 1 (per nautical mile).  The default heading-drift penalty and the three safety penalties were left unchanged.  We then tested this reward structure using PPO \cite{schulman2017} and SAC \cite{haarnoja2018} to see which was more effective. We found SAC to be the better of the two at each stage where we compared them.  In the final configuration, a PPO run matched on environment, reward and network size incurred $24.7$ $[19.5, 30.3]$ more total safety cost per episode than SAC on the development seed.  Without a safety layer, SAC reaches a total safety cost of $124.7 \pm 6.3$\,s on the evaluation seed against $221.6 \pm 23.3$\,s for PPO (Table~\ref{tab:sa}).  Using our accumulated knowledge of the environment, we can deduce that this is almost certainly because this environment contains rare configurations that require significantly different behavior than the median configuration. For example, under a straight-line progress reward, about 43 of the first 1000 scenarios of the evaluation seed trap our shielded policy in a concave pocket of airspace until timeout (Section~\ref{sec:geodesic}).  SAC allows our policy to learn from these rare events in a much more sample-efficient manner than PPO.
+
+Our initial experiment demonstrated that we could easily achieve goal-reaching, but, as expected, this policy achieved goal reaching at the cost of ignoring the various safety constraints.  The left episode in Video 1 (a PPO policy from this stage) demonstrates this, wherein our agent confidently flies straight through an obstacle to the goal.  On the evaluation seed this unshielded PPO policy accrues $221.6 \pm 23.3$\,s of total safety cost per episode, no better than the competition default policy, which flies straight to the goal with no avoidance ($226.3$\,s; Table~\ref{tab:sa}).
+
+\section{Observations}
+Our base observations of the environment are taken directly from the base implementation \cite{groot2024}. This consists of observations for the agent's waypoint, airspeed, intruder state, obstacles, and the sector geometry.  In our final model, this is enriched with other information that correlates with shielding logic that we use so that our agent can reason about how the action shield will impact the agent's actions (a complete description of the shield logic can be found in Section~\ref{sec:shield}).  We record the range of headings the agent will select between if the shield applied in the previous time step.  If the shield was not applied, this is the full heading range.  We also provide a flag indicating if the previous action was modified by the shield, and if so, by how much, as well as what action was actually executed.
+
+For obstacle detection, we provide a lidar-like ray casting of the distance to the obstacle along a given direction.  We use 16 rays spaced at 22.5 degrees and look for obstacles and the sector boundary up to 60\,s of flight ahead (about 4.9 NM at cruise speed) in the ray's direction.  A second fan over the same 16 directions reports the predicted minimum separation from traffic along each direction, and we rescale the intruder relative-position features by a factor of ten so that a nearby conflict is distinguishable from distant traffic.
+
+Because our recovery logic changes if the aircraft is inside an obstacle or outside a sector, we provide flags indicating these states.
+
+Lastly, we provide the direction and distance to the goal along the geodesic path so that our model can reason about its progress along a feasible route to the goal.  The Euclidean distance to the goal can be computed from the default state information.
+
+None of our policies have access to the future routing plans of any of the intruders.  In the multi-agent environment we likewise do not use other agents' goals.
+
+\section{Actions}
+All experiments were run with an action frequency of 10, and use the default action space definition, with our shielding approach modifying the mapping of the space, as described in detail in Section~\ref{sec:shield}.  Without shielding, the heading action is mapped to a command of $\pm45^\circ$ relative to the current heading.  The speed channel is the default one and is never modified by the shield.
+
+\section{Model Architecture}
+We use Soft Actor-Critic as implemented in Stable-Baselines3 \cite{raffin2021}, with a flat MLP of two layers with dimension 256 for the actor and for each of the two critics, a learning rate of $3\times10^{-4}$, batch size 256, discount 0.99, a replay buffer of $10^6$ transitions, one gradient step per decision and an automatically tuned entropy coefficient.  We tried both larger models and an attentional architecture, but these changes did not improve performance.
+
+
+\section{Testing Methodology}
+In our training runs, we trained to 1M environment steps.  Trainings were done on randomized seeds, three per configuration.  All design decisions for the shield and the geodesic reward were made on 1000 episodes of seed 2024.  Intervals in brackets are 95\% bootstrap intervals over episodes, and $\pm$ is the standard deviation over training seeds.
+
+Reported results use the official evaluation script on the first 1000 episodes of seed 42.  Each model of the final design was run on seed 42 once, at its final checkpoint, with no checkpoint or seed selection.  We summarise safety as the \emph{total safety cost} per episode: intrusion time (in aircraft-seconds) plus restricted-area time plus time outside the sector.  Flight time is reported over episodes that reach the goal.
+
+\section{Shielding}\label{sec:shield}
+We took the approach of applying action shielding \cite{alshiekh2018} via affine maps of the action distribution onto a feasible action range (Figure~\ref{fig:shield}).  After the safe ranges are determined, if the heading selected by the policy is not in a safe range, then we map the action onto the safe range nearest to that heading, breaking ties towards the range whose midpoint is closer to the goal bearing. For example, if the only safe heading actions are $[-10, -5]$ degrees and the agent selected a heading action of 0, then our shield will kick in, and remap the 0 heading action to the range of $[-10, -5]$ instead of the full action range.  Because the agent selected an action of 0, this would map to the midpoint of the feasible range, or a final actuation of $-7.5$ degrees.  A heading that is already safe is executed unchanged, so the executed heading always lies inside the default $\pm45^\circ$ window, and because the map lives in the environment the learning algorithm is unmodified.
+
+\begin{figure}[t]
+
+\centering
+\includegraphics[width=0.95\columnwidth]{fig_shield_schematic}
+\caption{The action-space shield (schematic).  Candidate headings in the $\pm45^\circ$ window are tested against static hazards and predicted traffic; a blocked intent is remapped onto the nearest clear interval.}\label{fig:shield}
+
+\end{figure}
+
+The feasible range computation consists of two portions: one checking for collisions with the static obstacles and sector boundaries, and one determining the minimum separation with other aircraft induced by a heading choice.  To compute both, we discretize the heading range into 91 discrete probes with $1^\circ$ separation and evaluate each probe at the aircraft's current speed.  For obstacles, a heading is unsafe if a straight probe of 30\,s of flight (about 2.4 NM) leaves the sector or enters an obstacle, where we overapproximate each obstacle by its convex hull and expand it by 1.2 NM to create a safety buffer. For traffic aircraft, we assume that the traffic will continue at their current heading and speed, and consider a heading unsafe if it brings the agent within 5.5 NM of the traffic over a 60 second lookahead \cite{fiorini1998}.  Safe ranges narrower than $3^\circ$ are discarded: a gap that thin closes under a small error in the predicted geometry, so committing to it carries a high risk of a safety penalty a few decisions later.
+
+While we know that the constant-velocity assumption is violated in the single agent case for aircraft with multiple waypoints, in practice we find that almost none of our trained policy's intrusion loss comes from this assumption: on the development seed, about 2\% of the final intrusion loss was attributable to an intruder turning. This is because we recalculate these trajectories every action step, and so our mistaken assumption only applies for at most one timestep before our policy can react to the new heading, and because traffic aircraft in these scenarios turn very rarely, so it is even more rare that our agent interacts with them just as they make their turn.
+
+If the obstacle shield yields safe paths, but the combination of the two shields yields no safe path, then we drop the traffic safety constraint when choosing the heading.  If another aircraft is already within 5.5 NM of the agent, then this other aircraft is excluded from the shield to allow the agent freedom to create separation from the intrusion.  To ensure that a policy cannot oscillate between choosing to avoid an obstacle to the left and to the right on subsequent decisions, if the shield is applied, we attempt to latch the choice by selecting the safe heading range with the greatest angular overlap with the previous shielding range.  Once a decision is made that no longer triggers the shield, then the latch is reset.  We have certain specific logic to aid recovery if an aircraft enters an obstacle or exits the sector and no heading is safe: the agent then turns as far as one decision allows towards the shortest way out of the obstacle (or back into the sector).
+
+In order to allow our policy to learn about the shield, we provide the following observations about the previous decision's shield: the interval bounds that the heading was mapped onto, whether the shield was applied, the difference between the policy's previous action and the shielded action, and the shielded action itself.  In addition, we add a penalty to disincentivize relying on the shield only for safety: $-0.5\,|\Delta|/180$, where $\Delta$ is the correction in degrees.
+
+This shielding method turned out to be extremely effective at achieving high safety levels, as shown in Table~\ref{tab:sa}: on the evaluation seed the total safety cost falls from $124.7 \pm 6.3$\,s without a safety layer to $23.5 \pm 2.1$\,s with the shield, and restricted-area time falls from $56.8$\,s to $2.6$\,s per episode.  Paired on the same scenarios and training seed, the reduction is $101.2$\,s on average, and each seed's interval excludes zero.
+
+\begin{table*}[t]
+
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Single-agent results on the official protocol (first 1000 episodes of seed 42; 10 intruders, 5 obstacles).  Means per episode; $\pm$ is the standard deviation over training seeds.  Intrusion time is in aircraft-seconds.  Total safety cost is the sum of the three time columns.  Flight time is over episodes that reach the goal.  The direct-to-goal reference is the competition default zero-action policy: the aircraft keeps its initial heading, which points at its goal, and makes no attempt at avoidance.}\label{tab:sa}
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+Configuration & Seeds & Goal [\%] & Intrusion [ac\,s] & Restricted [s] & Outside [s] & Total [s] & Flight [s] \\
+\midrule
+Direct-to-goal reference (no avoidance) & -- & 100.0 & 96.3 & 129.9 & 0.0 & 226.3 & 852 \\
+No safety layer, PPO & 5 & $98.8 \pm 1.5$ & $108.2 \pm 6.2$ & $101.0 \pm 23.1$ & $12.4 \pm 10.1$ & $221.6 \pm 23.3$ & $1087 \pm 248$ \\
+No safety layer, SAC & 3 & $99.5 \pm 0.3$ & $63.2 \pm 2.4$ & $56.8 \pm 4.8$ & $4.8 \pm 2.2$ & $124.7 \pm 6.3$ & $959 \pm 23$ \\
+Shield in action space, Euclidean reward & 3 & $95.7 \pm 0.5$ & $17.2 \pm 0.9$ & $2.6 \pm 0.8$ & $3.8 \pm 1.1$ & $23.5 \pm 2.1$ & $1126 \pm 24$ \\
+Shield in action space, geodesic reward (final) & 3 & $\mathbf{99.6 \pm 0.1}$ & $14.9 \pm 0.7$ & $0.44 \pm 0.25$ & $0.44 \pm 0.20$ & $\mathbf{15.7 \pm 0.5}$ & $1071 \pm 11$ \\
+\bottomrule
+\end{tabular}
+
+\end{table*}
+
+\section{Geodesic distance rewards}\label{sec:geodesic}
+Despite its effectiveness in achieving high safety performance, our policy still had quite a few episodes in which it did not reach the goal.  Inspecting these episodes demonstrated a clear failure mode: the agent would become trapped in concave obstacle regions (Figure~\ref{fig:pocket}, left; Video 2).  This led the agent to stall indefinitely, and, at times, to continue to accrue small safety penalties as the agent tried to fly towards the obstacles towards the goal.  This behavior had a simple root cause: the Euclidean distance potential pointed into these regions, and that reward gradient tended to cause the agent to become stuck in the local distance minima.  To remove this idiosyncratic behavior, we modified the reward potential to measure progress along a feasible path to the goal, instead of the simple distance to the goal.  The reward remains potential-based \cite{ng1999}.  To construct this path, we discretized the episode geometry on a grid with 0.75 NM spacing and computed the shortest paths from each block to the goal using a 16-connected graph.  This graph had to be further pruned in two ways.  First we removed connections where the straight-line connection between the nodes went through an obstacle.  Second, we pruned nodes where there was insufficient clearance from an obstacle.  While these paths may in principle be flyable, the additional safety margin induced by the shield in the previous section makes gaps with less than 0.5 NM of clearance beyond the shield's buffer unflyable.  Edges with less than 1.2 NM of clearance are kept but cost up to twice their length, because we found such tight passages are flown successfully only 70--90\% of the time, so one is worth taking only when the alternative is much longer.  This distance graph is relatively costly to compute, but only needs to be calculated once per episode.  In order to convert this discrete distance estimation into a smooth gradient, we use bilinear interpolation between the grid points to compute distance changes in our reward function. Because we do not use a fully-connected graph in this computation, a small amount of heading noise is added to our reward function. We suspect that this contributes to occasional unsmooth final approaches to the goal.  However, this approach is highly effective at removing the remaining goal reaching failures: on the evaluation seed, the goal rate rises from $95.7 \pm 0.5$\% with the Euclidean potential to $99.6 \pm 0.1$\% with the geodesic one (Table~\ref{tab:sa}).  Safety improves as well: paired on the same scenarios and training seed, the total safety cost is $7.8$\,s lower on average and flights that reach the goal under both rewards are $81$\,s shorter, with every seed's interval excluding zero.  Every remaining failure is a 3000\,s timeout, and two scenarios fail under all three training seeds.  On the development seed, four of the final policy's five failures are scenarios in which the route our potential prescribes is longer than can be flown within the time limit, or in which the goal is not connected to the start inside our routing domain.  These are consequences of our conservative domain and not of the scenarios themselves: earlier, less conservative policies reached some of these goals at a safety cost, which is the trade-off set out in Section~1.
+
+\begin{figure}[t]
+
+\centering
+\includegraphics[width=0.72\columnwidth]{fig3_euclid_vs_geodesic}
+\caption{Greedy descents from five start points on the Euclidean potential (left) and the geodesic potential (right) for one development scenario, restricted to shield-clear headings.  Grey regions are restricted areas with their shield hulls (dashed).  This illustrates the shape of the potential, not the behaviour of the learned policy.}\label{fig:pocket}
+
+\end{figure}
+
+
+\section{Results}
+Table~\ref{tab:sa} gives the single-agent results.  The final configuration reaches the goal in $99.6 \pm 0.1$\% of evaluation episodes at a total safety cost of $15.7 \pm 0.5$\,s per episode, against $226.3$\,s for the direct-to-goal reference, and the three training seeds agree closely (Figure~\ref{fig:train}).  The same models score $15.3 \pm 0.7$\,s on the development seed, so the result did not depend on the scenarios it was developed on.  Almost all of the remaining cost (94\%) is intrusion time.  On the development seed, roughly a third of the final policy's losses of separation (103 of 293, training seed 0) are already present when the scenario starts and cannot be avoided by any policy.  The cost of the safety layer is path length: flights that reach the goal take $1071 \pm 11$\,s against 852\,s for the direct-to-goal reference.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.75\columnwidth]{fig_train_final}
+\caption{Training of the final configuration, three seeds: shaped episode reward and the scored metrics logged during training (rolling means).}\label{fig:train}
+\end{figure}
+
+\section{Multi-agent: zero-shot transfer}
+Our multi-agent policy is the single-agent policy, transferred without any further training.  Each of the ten aircraft runs that policy and its own shield, treating the other nine as traffic; the only adaptation is zero-padding the nine observed aircraft to the ten slots the policy expects.  We also trained policies directly in the multi-agent environment, MAPPO \cite{yu2022} without a shield and SAC with the shield, but the transferred policy achieved the lowest safety cost of the three (Table~\ref{tab:ma}), so it is the one we present.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{Multi-agent results on the official protocol (first 1000 episodes of seed 42, ten agents; means per aircraft over 10\,000 agent-episodes).  An intrusion is charged to both aircraft.  MAPPO and the transfer are means over three training seeds ($\pm$ their standard deviation); the native SAC policy has one.}\label{tab:ma}
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Policy & Goal & Intr. & Restr. & Outs. & Total \\
+ & [\%] & [ac\,s] & [s] & [s] & [s] \\
+\midrule
+Direct-to-goal reference & 100.0 & 64.8 & 121.7 & 0.0 & 186.4 \\
+MAPPO, no shield & 99.3 & 70.4 & 89.0 & 13.5 & $173 \pm 38$ \\
+Native SAC, shield & 99.3 & 4.34 & 0.76 & 1.00 & 6.10 \\
+Zero-shot transfer & 98.1 & 2.43 & 0.73 & 0.76 & $\mathbf{3.93 \pm 0.33}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The transferred policy cuts the total safety cost per aircraft from $186.4$\,s for the direct-to-goal reference to $3.93 \pm 0.33$\,s, with a goal rate of $98.1 \pm 0.3$\%.  Against the natively trained shielded policy, on the same 1000 scenarios, the transfer from training seed 0 has lower safety cost ($-2.00$ $[-3.02, -1.09]$\,s) and a lower goal rate ($-0.97$ $[-1.21, -0.74]$ percentage points).
+
+\paragraph{Limitations.}
+Our safety-first ordering leaves a small number of scenarios unfinished at zero or low safety cost.  The traffic predictor assumes constant velocity, which holds well for the scripted single-agent traffic but poorly when every other aircraft is manoeuvring: on the development seed, 66--75\% of the transferred policy's losses of separation began behind a heading the shield had judged clear.
+
+\paragraph{Videos.}
+All videos show development-seed scenarios (seed 2024).
+\textbf{Video 1} (\texttt{Shield\_comparison}): the same scenarios flown without a safety layer (left) and by the final policy (right); the unshielded policy flies through hazards that the final policy steers around.
+\textbf{Video 2} (\texttt{Distance\_comparison}): the same scenarios under the Euclidean (left) and geodesic (right) progress rewards; the Euclidean-trained policy circles in a concave pocket that the geodesic-trained policy routes around.
+\textbf{Video 3} (\texttt{Single\_Agent\_Examples}): the final policy on five single-agent scenarios: a typical flight, dense traffic, a concave pocket, a long detour, and its costliest episode.
+\textbf{Video 4} (\texttt{Multi\_agent\_examples}): the transferred policy on five ten-aircraft scenarios, including its costliest episode and one in which not every aircraft reaches the goal.
+
+{\footnotesize
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+\bibitem{ng1999} A.~Y. Ng, D.~Harada, S.~Russell. Policy invariance under reward transformations: theory and application to reward shaping. \emph{ICML}, 1999.
+\bibitem{schulman2017} J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, O.~Klimov. Proximal policy optimization algorithms. arXiv:1707.06347, 2017.
+\bibitem{haarnoja2018} T.~Haarnoja, A.~Zhou, P.~Abbeel, S.~Levine. Soft actor-critic: off-policy maximum entropy deep reinforcement learning with a stochastic actor. \emph{ICML}, 2018.
+\bibitem{raffin2021} A.~Raffin, A.~Hill, A.~Gleave, A.~Kanervisto, M.~Ernestus, N.~Dormann. Stable-Baselines3: reliable reinforcement learning implementations. \emph{JMLR}, 22(268), 2021.
+\bibitem{alshiekh2018} M.~Alshiekh, R.~Bloem, R.~Ehlers, B.~K\"onighofer, S.~Niekum, U.~Topcu. Safe reinforcement learning via shielding. \emph{AAAI}, 2018.
+\bibitem{fiorini1998} P.~Fiorini, Z.~Shiller. Motion planning in dynamic environments using velocity obstacles. \emph{Int.\ J.\ Robotics Research}, 17(7), 1998.
+\bibitem{yu2022} C.~Yu, A.~Velu, E.~Vinitsky, J.~Gao, Y.~Wang, A.~Bayen, Y.~Wu. The surprising effectiveness of PPO in cooperative multi-agent games. \emph{NeurIPS}, 2022.
+\bibitem{groot2024} D.~J. Groot, G.~Leto, A.~Vlaskin, A.~Moec, J.~Ellerbroek. BlueSky-Gym: reinforcement learning environments for air traffic applications. \emph{SESAR Innovation Days}, 2024.
+\end{thebibliography}
+}
+
+\end{document}
